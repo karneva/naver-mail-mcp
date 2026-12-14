@@ -1,8 +1,9 @@
-// Read-only access to a Naver mailbox over IMAP.
+// Access to a Naver mailbox over IMAP.
 //
-// Every mailbox is opened with EXAMINE (readOnly: true), so nothing here can set flags,
-// mark mail as read, move, or delete. Each call opens its own short-lived connection,
-// which suits serverless functions.
+// Reading (list/search/get) opens mailboxes with EXAMINE (readOnly: true), so it never
+// sets flags or marks mail as read. The only write is trashMail, which moves messages to
+// the Trash folder (recoverable from Naver's 휴지통); nothing here deletes permanently.
+// Each call opens its own short-lived connection, which suits serverless functions.
 
 import { ImapFlow, type FetchMessageObject } from "imapflow";
 import { simpleParser } from "mailparser";
@@ -152,6 +153,57 @@ export async function getMail(mailbox: string, uid: number, maxChars: number): P
         textTruncated: body.length > maxChars,
         attachments: parsed.attachments.map((a) => ({ filename: a.filename, contentType: a.contentType, size: a.size })),
       };
+    } finally {
+      lock.release();
+    }
+  });
+}
+
+// Upper bound on messages moved per call, so one mistaken call cannot empty a folder.
+export const MAX_TRASH = 50;
+
+const TRASH_NAMES = ["휴지통", "trash", "deleted messages", "deleted items"];
+
+async function findTrash(client: ImapFlow): Promise<string> {
+  const boxes = await client.list();
+  const bySpecialUse = boxes.find((b) => b.specialUse === "\\Trash");
+  if (bySpecialUse) return bySpecialUse.path;
+  const byName = boxes.find((b) => TRASH_NAMES.includes(b.name.toLowerCase()));
+  if (byName) return byName.path;
+  throw new Error("Could not find the Trash (휴지통) folder.");
+}
+
+export interface TrashResult {
+  trash: string;
+  moved: { uid: number; date: string | undefined; from: string; subject: string }[];
+  notFound: number[];
+}
+
+/**
+ * Moves the given messages to Trash. Only uids that exist in `mailbox` are moved, and
+ * the result lists each moved message's sender and subject so the caller can report
+ * exactly what went. Messages already in Trash are refused: permanent deletion is not
+ * offered.
+ */
+export async function trashMail(mailbox: string, uids: number[]): Promise<TrashResult> {
+  const unique = [...new Set(uids)];
+  if (unique.length === 0) throw new Error("No uids given.");
+  if (unique.length > MAX_TRASH) throw new Error(`At most ${MAX_TRASH} messages per call.`);
+  return withClient(async (client) => {
+    const trash = await findTrash(client);
+    if (mailbox === trash) throw new Error("These messages are already in Trash; permanent deletion is not supported.");
+    const lock = await client.getMailboxLock(mailbox);
+    try {
+      const moved: TrashResult["moved"] = [];
+      for await (const msg of client.fetch(unique, { uid: true, envelope: true }, { uid: true })) {
+        moved.push({ uid: msg.uid, date: toIso(msg.envelope?.date), from: formatAddress(msg.envelope), subject: msg.envelope?.subject ?? "" });
+      }
+      const found = moved.map((m) => m.uid);
+      if (found.length > 0) {
+        const ok = await client.messageMove(found, trash, { uid: true });
+        if (!ok) throw new Error("The server refused the move; nothing was trashed.");
+      }
+      return { trash, moved, notFound: unique.filter((u) => !found.includes(u)) };
     } finally {
       lock.release();
     }

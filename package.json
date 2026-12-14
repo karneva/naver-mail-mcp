@@ -1,8 +1,8 @@
 {
   "name": "naver-mail-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Read-only Naver Mail (IMAP) remote MCP server with single-user OAuth, deployable to Vercel",
+  "description": "Naver Mail (IMAP) remote MCP server (read + move to Trash) with single-user OAuth, deployable to Vercel",
   "license": "MIT",
   "scripts": {
     "dev": "next dev",

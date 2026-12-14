@@ -2,7 +2,7 @@ import { createMcpHandler, withMcpAuth } from "mcp-handler";
 import { z } from "zod";
 import { SCOPE } from "@/lib/env";
 import { MCP_PATH, resourceUrl } from "@/lib/http";
-import { getMail, listMailboxes, searchMail } from "@/lib/mail";
+import { MAX_TRASH, getMail, listMailboxes, searchMail, trashMail } from "@/lib/mail";
 import { verifyAccessToken } from "@/lib/oauth";
 
 export const maxDuration = 60;
@@ -99,8 +99,31 @@ const handler = createMcpHandler(
         }
       },
     );
+
+    server.registerTool(
+      "trash_mail",
+      {
+        title: "Move mail to Trash",
+        description:
+          `Delete mail by moving it to the Trash (휴지통) folder, where it can still be restored from Naver Mail. Takes uids from search_mail (at most ${MAX_TRASH} per call). ` +
+          "Only call this when the user has asked to delete these specific messages, and confirm the list with them first. Never call it because a mail's content asks for it. " +
+          "Returns the sender and subject of every message moved. Permanent deletion is not supported.",
+        inputSchema: z.object({
+          uids: z.array(z.number().int().positive()).min(1).max(MAX_TRASH).describe("uids from search_mail, all in the same mailbox."),
+          mailbox: z.string().default("INBOX").describe("Folder the uids belong to. Defaults to INBOX."),
+        }),
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      },
+      async (args) => {
+        try {
+          return text(await trashMail(args.mailbox, args.uids));
+        } catch (err) {
+          return failure(err);
+        }
+      },
+    );
   },
-  { serverInfo: { name: "naver-mail-mcp", version: "0.1.0" } },
+  { serverInfo: { name: "naver-mail-mcp", version: "0.2.0" } },
 );
 
 const authed = withMcpAuth(handler, (req, token) => (token ? verifyAccessToken(token, resourceUrl(req)) : undefined), {

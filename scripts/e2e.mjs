@@ -66,8 +66,9 @@ async function rpc(method, params, token = tok.access_token) {
 const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "0" } });
 assert.equal(init.serverInfo.name, "naver-mail-mcp"); ok("MCP initialize");
 const tools = await rpc("tools/list", {});
-assert.deepEqual(tools.tools.map((t) => t.name).sort(), ["get_mail", "list_mailboxes", "search_mail"]);
-assert.ok(tools.tools.every((t) => t.annotations?.readOnlyHint === true)); ok("3 tools, all readOnlyHint");
+assert.deepEqual(tools.tools.map((t) => t.name).sort(), ["get_mail", "list_mailboxes", "search_mail", "trash_mail"]);
+assert.ok(tools.tools.filter((t) => t.name !== "trash_mail").every((t) => t.annotations?.readOnlyHint === true));
+assert.equal(tools.tools.find((t) => t.name === "trash_mail").annotations?.destructiveHint, true); ok("4 tools: 3 readOnlyHint, trash_mail destructiveHint");
 
 const call = async (name, args) => {
   const r = await rpc("tools/call", { name, arguments: args });
@@ -95,4 +96,15 @@ const mail = await call("get_mail", { uid: target.uid });
 assert.match(mail.text, /합격/); console.log("    body:", mail.text); ok("get_mail returns decoded body");
 const after = await call("search_mail", { unseen_only: true });
 assert.equal(after.results.length, 2); ok("reading a mail did NOT mark it as read");
+
+const ad = all.results.find((m) => m.subject === "오늘의 추천 공고");
+const trashed = await call("trash_mail", { uids: [ad.uid, 99999] });
+assert.deepEqual(trashed.moved.map((m) => m.subject), ["오늘의 추천 공고"]);
+assert.deepEqual(trashed.notFound, [99999]); ok("trash_mail moves only existing uids and reports what moved");
+const left = await call("search_mail", {});
+assert.equal(left.results.length, 2); ok("trashed mail is gone from INBOX");
+const inTrash = await call("search_mail", { mailbox: trashed.trash });
+assert.deepEqual(inTrash.results.map((m) => m.subject), ["오늘의 추천 공고"]); ok("trashed mail is in Trash (recoverable)");
+const again = await rpc("tools/call", { name: "trash_mail", arguments: { mailbox: trashed.trash, uids: [inTrash.results[0].uid] } });
+assert.ok(again.isError && /already in Trash/.test(again.content[0].text)); ok("trash_mail refuses mail already in Trash (no permanent delete)");
 console.log("\nall checks passed");
